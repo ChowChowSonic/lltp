@@ -1,4 +1,5 @@
 pub mod acyclic;
+pub mod cascade;
 pub mod cfg;
 pub mod coalesce;
 pub mod expr;
@@ -9,6 +10,7 @@ pub mod loops;
 pub mod lowering;
 pub mod module;
 pub mod op;
+pub mod pointee;
 pub mod promote;
 pub mod reaching;
 pub mod refine;
