@@ -64,6 +64,8 @@ check_examples() {
   cargo run --example ingest
   info "cargo run --example lowering"
   cargo run --example lowering
+  info "cargo run --example pipeline"
+  cargo run --example pipeline
   ok "examples"
 }
 

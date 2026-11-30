@@ -43,7 +43,6 @@ pub fn pipeline(lang: &impl Language, ir: &str) -> Result<String, PipelineError>
 
     // The tree is what the passes and the capability check read, so structurize has
     // to run before either: recovery fills `cfg` and leaves `body` empty.
-    let mut code: String = String::new();
     for func in &mut recovered.funcs {
         if let Err(e) = func.structurize() {
             return Err(PipelineError::FunctionEmissionError(
@@ -62,14 +61,15 @@ pub fn pipeline(lang: &impl Language, ir: &str) -> Result<String, PipelineError>
             "Successfully verified that no invalid instructions are in {func}",
             func = func.sig.name
         );
-        if let Err(e) = lang.emit_function(func, &mut code) {
-            return Err(PipelineError::FunctionEmissionError(
-                func.sig.name.to_string(),
-                e.to_string(),
-            ));
-        }
-        info!("Emitted function {}", func.sig.name);
     }
+
+    // Every function has been checked, so the module can be printed as one unit:
+    // `emit_module` owns the header, the struct definitions and the prototypes, which
+    // are the parts a per-function entry point cannot carry.
+    let mut code: String = String::new();
+    lang.emit_module(&recovered, &mut code).map_err(|e| {
+        PipelineError::ModuleEmissionError(format!("{e} (see the backend's `emit_module`)"))
+    })?;
     Ok(code)
 }
 

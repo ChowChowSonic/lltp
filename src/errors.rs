@@ -162,4 +162,8 @@ pub enum PipelineError {
     DisallowedStmtError(String, String),
     #[error("Failed to emit function {0} due to reason:\n{1}")]
     FunctionEmissionError(String, String),
+    /// A backend that prints a whole translation unit (header, struct definitions,
+    /// prototypes) fails at module level, not per function.
+    #[error("Failed to emit the module due to reason:\n{0}")]
+    ModuleEmissionError(String),
 }

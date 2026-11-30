@@ -86,11 +86,70 @@ pub fn structurize_with(
                 current = next;
             }
             Ok(stmts) => {
-                locals.retain(|(n, _)| !folded.contains(n));
+                // A folded name is only gone when the tree no longer mentions it:
+                // duplicating an arm keeps the original definition, and dropping the
+                // declaration for a name the tree still reads leaves the backend
+                // printing a variable it never declared.
+                let mut read: HashSet<String> = HashSet::new();
+                for s in &stmts {
+                    collect_vars(s, &mut read);
+                }
+                locals.retain(|(n, _)| !folded.contains(n) || read.contains(n));
                 return Ok(stmts);
             }
             other => return other,
         }
+    }
+}
+
+/// Every name the tree reads or writes.
+fn collect_vars(stmt: &Stmt, out: &mut HashSet<String>) {
+    for e in child_expressions(stmt) {
+        collect_expr_vars(e, out);
+    }
+    for child in child_statements(stmt) {
+        collect_vars(child, out);
+    }
+}
+
+fn collect_expr_vars(e: &Expr, out: &mut HashSet<String>) {
+    if let Expr::Var(v) = e {
+        out.insert(v.name.clone());
+    }
+    for child in crate::hir::coalesce::children(e) {
+        collect_expr_vars(child, out);
+    }
+}
+
+/// The expressions a statement node contains.
+fn child_expressions(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Let(bind) => vec![bind.dest.as_ref(), bind.src.as_ref()],
+        Stmt::Eval(e) => vec![e],
+        Stmt::Ret(r) => r.value.iter().collect(),
+        Stmt::If(i) => vec![&i.cond],
+        Stmt::Switch(s) => vec![&s.value],
+        Stmt::Branch(b) => b.cond.iter().collect(),
+        Stmt::Invoke(i) => i.args.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The statements a statement node contains.
+fn child_statements(stmt: &Stmt) -> Vec<&Stmt> {
+    match stmt {
+        Stmt::If(i) => i.then_stmts.iter().chain(i.else_stmts.iter()).collect(),
+        Stmt::Loop(l) => l.body.iter().collect(),
+        Stmt::Switch(s) => s.cases.iter().flat_map(|(_, body)| body.iter()).collect(),
+        Stmt::TryCatch(t) => {
+            let mut all: Vec<&Stmt> = t.catches.iter().flat_map(|c| c.body.iter()).collect();
+            all.extend(t.try_body.iter());
+            if let Some(body) = &t.finally_body {
+                all.extend(body.iter());
+            }
+            all
+        }
+        _ => Vec::new(),
     }
 }
 

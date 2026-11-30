@@ -1,10 +1,13 @@
 pub mod c_goto;
+/// The sample `Language` implementation: the reference for a backend that covers the
+/// whole emitter surface.
+pub mod c_sample;
 mod expr;
 mod stmt;
 
 use std::fmt::{self, Write};
 
-use crate::hir::{Function, Ty};
+use crate::hir::{Function, Module, Ty};
 use crate::{hir::LowerError, passes::Lowering};
 use tracing::debug;
 
@@ -124,10 +127,15 @@ pub trait Language: LowerTarget + ExprEmitter + StmtEmitter {
         )
     }
 
+    /// The whole translation unit: header, struct definitions, prototypes, functions.
+    /// `pipeline()` runs the capability check over every function before this is called,
+    /// because a struct definition is module-level and cannot be printed against a
+    /// partial picture.
+    ///
     /// Default: unsupported for this backend. Panics on reach (see
     /// `ExprEmitter`/`StmtEmitter` defaults).
-    fn emit_module(&self, id: i32, out: &mut impl Write) -> fmt::Result {
-        let _ = (id, out);
+    fn emit_module(&self, module: &Module, out: &mut impl Write) -> fmt::Result {
+        let _ = (module, out);
         unreachable!(
             "`emit_module` has no override for this backend; set the matching `allows_*()` flag to false or implement the emitter"
         )

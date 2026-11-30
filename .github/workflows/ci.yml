@@ -84,6 +84,10 @@ jobs:
         run: cargo run --example ingest
       - name: Run lowering example (lowering pipeline -> emission)
         run: cargo run --example lowering
+      # The sample backend is exercised by the round-trip oracle, so this is the seam a
+      # caller uses rather a second proof.
+      - name: Run pipeline example (sample Language implementation -> emission)
+        run: cargo run --example pipeline
 
   build-release:
     name: Build Release

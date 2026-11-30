@@ -1,7 +1,11 @@
 //! Round-trip oracle: C (original) -> LLVM IR -> flat HIR -> C (rebuilt).
 //! Both programs are compiled and run; exit code and stdout must match.
 //!
-//! Saved as `target/tmp/roundtrip/<name>_rebuilt.c`
+//! Each fixture is rebuilt twice, once by the goto baseline (the graph) and once by the
+//! sample `Language` implementation (`src/backend/c_sample.rs`, the structured tree), and
+//! both have to reproduce the original's behavior.
+//!
+//! Saved as `target/tmp/roundtrip/<name>_<label>_rebuilt.c`
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,12 +13,14 @@ use std::process::Command;
 
 use inkwell::context::Context;
 use lltp::backend::c_goto;
+use lltp::backend::c_sample::CLanguage;
 use lltp::build_module;
 use lltp::frontend::{FrontendConfig, compile_c_to_ir};
 use lltp::hir::Module;
 use lltp::hir::Stmt;
 use lltp::hir::stmt::LoopKind;
 use lltp::hir::verify::{are_equivalent, split_tests, structured_to_cfg};
+use lltp::pipeline;
 
 /// Fixtures the baseline is expected to round-trip.
 const SUPPORTED: &[&str] = &[
@@ -65,7 +71,7 @@ fn fixture(name: &str) -> PathBuf {
     Path::new("tests/fixtures").join(format!("{name}.c"))
 }
 
-/// C file -> rebuilt C source text.
+/// C file -> rebuilt C source text, through the goto baseline.
 fn rebuild(c_file: &Path) -> Result<String, String> {
     let cfg = FrontendConfig::default();
     let compiled = compile_c_to_ir(&cfg, c_file).map_err(|e| e.to_string())?;
@@ -73,6 +79,13 @@ fn rebuild(c_file: &Path) -> Result<String, String> {
     let module = build_module(&ctxt, &compiled.ir).unwrap();
     let flat = Module::from_module(&module).map_err(|e| e.to_string())?;
     c_goto::emit_module(&flat)
+}
+
+/// C file -> rebuilt C source text, through the sample `Language` implementation.
+fn rebuild_sample(c_file: &Path) -> Result<String, String> {
+    let cfg = FrontendConfig::default();
+    let compiled = compile_c_to_ir(&cfg, c_file).map_err(|e| e.to_string())?;
+    pipeline(&CLanguage::new(), &compiled.ir).map_err(|e| e.to_string())
 }
 
 /// Compile a C file to an executable, run it, return (exit code, stdout).
@@ -105,23 +118,31 @@ fn check(name: &str) -> Result<(), String> {
     let dir = out_dir();
     let exe_suffix = std::env::consts::EXE_SUFFIX;
 
-    let rebuilt_c = dir.join(format!("{name}_rebuilt.c"));
-    fs::write(&rebuilt_c, rebuild(&fixture(name))?).map_err(|e| e.to_string())?;
-
     let orig = build_and_run(
         &fixture(name),
         &dir.join(format!("{name}_orig{exe_suffix}")),
     )?;
-    let new = build_and_run(&rebuilt_c, &dir.join(format!("{name}_new{exe_suffix}")))?;
 
-    if orig == new {
-        Ok(())
-    } else {
-        Err(format!(
-            "behavior differs\n  original: {orig:?}\n  rebuilt:  {new:?}\n  see {}",
-            rebuilt_c.display()
-        ))
+    // Both emitters have to reproduce the original's behaviour. The goto baseline
+    // prints the graph; the sample prints the structured tree, so a fixture the
+    // sample cannot express is reported here rather than in its goldens.
+    for (label, source) in [
+        ("goto", rebuild(&fixture(name))?),
+        ("sample", rebuild_sample(&fixture(name))?),
+    ] {
+        let rebuilt_c = dir.join(format!("{name}_{label}_rebuilt.c"));
+        fs::write(&rebuilt_c, &source).map_err(|e| e.to_string())?;
+
+        let new = build_and_run(&rebuilt_c, &dir.join(format!("{name}_{label}{exe_suffix}")))?;
+        if orig != new {
+            return Err(format!(
+                "behavior differs ({label})\n  original: {orig:?}\n  rebuilt:  {new:?}\n  see {}",
+                rebuilt_c.display()
+            ));
+        }
     }
+
+    Ok(())
 }
 
 #[test]
@@ -136,9 +157,15 @@ fn supported_fixtures_round_trip() {
 #[test]
 fn pending_fixtures_fail_cleanly() {
     for name in PENDING {
+        let file = fixture(name);
         assert!(
-            rebuild(&fixture(name)).is_err(),
+            rebuild(&file).is_err(),
             "{name} now round-trips; move it to SUPPORTED"
+        );
+        // The sample has to fail the same way: an `Err`, not a panic.
+        assert!(
+            rebuild_sample(&file).is_err(),
+            "{name} now round-trips through the sample; move it to SUPPORTED"
         );
     }
 }
