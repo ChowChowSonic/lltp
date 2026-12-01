@@ -766,6 +766,23 @@ mod tests {
 
     /// A counted loop with an empty body still has one statement to place, so the
     /// shape reports the step through the block that carries it.
+    /// The structurer leaves the step last in the body, which is where `for_parts`
+    /// reads it, so a counted loop can be printed as a `for`.
+    #[test]
+    fn a_structured_counted_loop_splits_into_for_clauses() {
+        let cfg = counted_graph(Expr::int(1, 32, true));
+        let stmts = structurize(&cfg).unwrap();
+        let node = stmts
+            .iter()
+            .find_map(|s| match s {
+                Stmt::Loop(l) => Some(l),
+                _ => None,
+            })
+            .expect("the loop node");
+        let parts = node.for_parts().expect("for clauses");
+        assert_eq!(parts.name, "i");
+    }
+
     fn counted_graph(value: Expr) -> Cfg {
         let var = Expr::var("i", I32);
         counted_graph_with(var.clone(), Expr::binary(BinOp::Add, var, value))
