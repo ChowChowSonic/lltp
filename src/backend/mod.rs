@@ -1,4 +1,5 @@
 pub mod c_goto;
+pub mod c_struct;
 mod expr;
 mod stmt;
 
