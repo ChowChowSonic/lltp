@@ -1,14 +1,15 @@
 //! Round-trip oracle: C (original) -> LLVM IR -> flat HIR -> C (rebuilt).
 //! Both programs are compiled and run; exit code and stdout must match.
 //!
-//! Saved as `target/tmp/roundtrip/<name>_rebuilt.c`
+//! Saved as `target/tmp/roundtrip/<name>_rebuilt.c` (goto baseline) and
+//! `<name>_structured.c` (structured C).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use inkwell::context::Context;
-use lltp::backend::c_goto;
+use lltp::backend::{c_goto, c_struct};
 use lltp::build_module;
 use lltp::frontend::{FrontendConfig, compile_c_to_ir};
 use lltp::hir::Module;
@@ -65,14 +66,30 @@ fn fixture(name: &str) -> PathBuf {
     Path::new("tests/fixtures").join(format!("{name}.c"))
 }
 
+/// Which emitter prints the recovered module.
+type Emit = fn(Module) -> Result<String, String>;
+
+fn goto_c(m: Module) -> Result<String, String> {
+    c_goto::emit_module(&m)
+}
+
+fn structured_c(mut m: Module) -> Result<String, String> {
+    for f in &mut m.funcs {
+        if let Err(e) = f.structurize() {
+            return Err(format!("in `{}`: {e}", f.sig.name));
+        }
+    }
+    c_struct::emit_module(&m)
+}
+
 /// C file -> rebuilt C source text.
-fn rebuild(c_file: &Path) -> Result<String, String> {
+fn rebuild(c_file: &Path, emit: Emit) -> Result<String, String> {
     let cfg = FrontendConfig::default();
     let compiled = compile_c_to_ir(&cfg, c_file).map_err(|e| e.to_string())?;
     let ctxt = Context::create();
     let module = build_module(&ctxt, &compiled.ir).unwrap();
     let flat = Module::from_module(&module).map_err(|e| e.to_string())?;
-    c_goto::emit_module(&flat)
+    emit(flat)
 }
 
 /// Compile a C file to an executable, run it, return (exit code, stdout).
@@ -101,18 +118,22 @@ fn build_and_run(c_file: &Path, exe: &Path) -> Result<(Option<i32>, String), Str
     ))
 }
 
-fn check(name: &str) -> Result<(), String> {
+/// `tag` names the output files, so the two emitters' tests can run side by side.
+fn check(name: &str, tag: &str, emit: Emit) -> Result<(), String> {
     let dir = out_dir();
     let exe_suffix = std::env::consts::EXE_SUFFIX;
 
-    let rebuilt_c = dir.join(format!("{name}_rebuilt.c"));
-    fs::write(&rebuilt_c, rebuild(&fixture(name))?).map_err(|e| e.to_string())?;
+    let rebuilt_c = dir.join(format!("{name}_{tag}.c"));
+    fs::write(&rebuilt_c, rebuild(&fixture(name), emit)?).map_err(|e| e.to_string())?;
 
     let orig = build_and_run(
         &fixture(name),
-        &dir.join(format!("{name}_orig{exe_suffix}")),
+        &dir.join(format!("{name}_{tag}_orig{exe_suffix}")),
     )?;
-    let new = build_and_run(&rebuilt_c, &dir.join(format!("{name}_new{exe_suffix}")))?;
+    let new = build_and_run(
+        &rebuilt_c,
+        &dir.join(format!("{name}_{tag}_new{exe_suffix}")),
+    )?;
 
     if orig == new {
         Ok(())
@@ -128,16 +149,61 @@ fn check(name: &str) -> Result<(), String> {
 fn supported_fixtures_round_trip() {
     let failures: Vec<String> = SUPPORTED
         .iter()
-        .filter_map(|n| check(n).err().map(|e| format!("[{n}] {e}")))
+        .filter_map(|n| {
+            check(n, "rebuilt", goto_c)
+                .err()
+                .map(|e| format!("[{n}] {e}"))
+        })
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+/// The structured printer has to keep behavior too: `for`, `while`, `do … while` and
+/// `if` print the same program the baseline's gotos did.
+#[test]
+fn supported_fixtures_round_trip_as_structured_c() {
+    let failures: Vec<String> = SUPPORTED
+        .iter()
+        .filter_map(|n| {
+            check(n, "structured", structured_c)
+                .err()
+                .map(|e| format!("[{n}] {e}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+/// Counted loops print as `for`; loops whose step is not a constant update of the
+/// guard's variable stay `while`.
+#[test]
+fn counted_fixtures_print_as_for_and_the_rest_as_while() {
+    let counted = [
+        "for_counted",
+        "for_continue_runs_step",
+        "for_no_init",
+        "for_negative_step",
+        "for_empty_body",
+        "array_index",
+    ];
+    for name in counted {
+        let c = rebuild(&fixture(name), structured_c).unwrap();
+        assert!(c.contains("for ("), "[{name}] expected a for loop:\n{c}");
+    }
+    for name in ["for_non_constant_step", "for_induction_reassigned_inside"] {
+        let c = rebuild(&fixture(name), structured_c).unwrap();
+        assert!(!c.contains("for ("), "[{name}] expected no for loop:\n{c}");
+        assert!(
+            c.contains("while ("),
+            "[{name}] expected a while loop:\n{c}"
+        );
+    }
 }
 
 #[test]
 fn pending_fixtures_fail_cleanly() {
     for name in PENDING {
         assert!(
-            rebuild(&fixture(name)).is_err(),
+            rebuild(&fixture(name), goto_c).is_err(),
             "{name} now round-trips; move it to SUPPORTED"
         );
     }

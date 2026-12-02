@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use super::c_goto::{decl, lvalue, prelude, proto, val};
 use crate::hir::stmt::{IfStmt, LetStmt, LoopKind, LoopStmt, RetStmt};
+use crate::hir::structurize::is_placeholder;
 use crate::hir::{Expr, Function, Module, Stmt};
 
 /// Emit a whole module as one C translation unit. Every function must have been
@@ -43,6 +44,10 @@ fn line(o: &mut String, depth: usize, text: &str) {
 }
 
 fn stmt(s: &Stmt, depth: usize, o: &mut String) -> Result<(), String> {
+    // It only keeps an otherwise empty block non-empty in the tree; C allows `{}`.
+    if is_placeholder(s) {
+        return Ok(());
+    }
     match s {
         Stmt::Let(LetStmt { dest, src }) => {
             line(o, depth, &format!("{} = {};", lvalue(dest)?, val(src)?));
@@ -202,6 +207,19 @@ mod tests {
     fn a_counted_loop_that_does_not_end_in_its_step_prints_as_a_while() {
         let out = print(&node(LoopKind::Counted, flag(), vec![step(), work()]));
         assert!(out.starts_with("while (c) {"), "{out}");
+    }
+
+    #[test]
+    fn the_structurizers_placeholder_prints_as_nothing() {
+        let out = print(&node(
+            LoopKind::PreTest,
+            flag(),
+            vec![Stmt::let_binding(
+                Expr::var("_unused", Ty::Void),
+                Expr::int(0, 32, true),
+            )],
+        ));
+        assert!(!out.contains("_unused"), "{out}");
     }
 
     #[test]

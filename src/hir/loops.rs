@@ -430,7 +430,12 @@ pub fn loop_shape(cfg: &Cfg, tree: &LoopTree, idx: usize) -> Result<LoopShape, S
         latch,
         join,
         preamble: test.preamble.clone(),
-        folded: test.folded.clone(),
+        // A test left inside the body keeps its definition, so it stays declared.
+        folded: if guard_at_node {
+            test.folded.clone()
+        } else {
+            None
+        },
         induction: counted.as_ref().map(|(i, _)| i.clone()),
         step_block: counted.as_ref().map(|(_, step)| step.clone()),
     })
@@ -570,6 +575,7 @@ mod tests {
         assert_eq!(s.test_block.as_deref(), Some("test"));
         assert_eq!(s.guard, None, "the loop node does not read it");
         assert!(!s.guard_at_node);
+        assert_eq!(s.folded, None, "the body still reads the definition");
         assert_eq!(s.kind, LoopKind::PostTest, "{s:?}");
     }
 
