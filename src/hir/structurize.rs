@@ -1127,6 +1127,11 @@ fn placeholder() -> Stmt {
     })
 }
 
+/// Whether `s` is the statement `placeholder` makes, which a backend leaves out.
+pub fn is_placeholder(s: &Stmt) -> bool {
+    *s == placeholder()
+}
+
 impl LoopTree {
     pub fn get_loop_for_header(&self, header: &str) -> Option<usize> {
         self.loops.iter().position(|l| l.header == header)
