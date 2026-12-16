@@ -430,7 +430,12 @@ pub fn loop_shape(cfg: &Cfg, tree: &LoopTree, idx: usize) -> Result<LoopShape, S
         latch,
         join,
         preamble: test.preamble.clone(),
-        folded: test.folded.clone(),
+        // A test left inside the body keeps its definition, so it stays declared.
+        folded: if guard_at_node {
+            test.folded.clone()
+        } else {
+            None
+        },
         induction: counted.as_ref().map(|(i, _)| i.clone()),
         step_block: counted.as_ref().map(|(_, step)| step.clone()),
     })
@@ -570,6 +575,7 @@ mod tests {
         assert_eq!(s.test_block.as_deref(), Some("test"));
         assert_eq!(s.guard, None, "the loop node does not read it");
         assert!(!s.guard_at_node);
+        assert_eq!(s.folded, None, "the body still reads the definition");
         assert_eq!(s.kind, LoopKind::PostTest, "{s:?}");
     }
 
@@ -766,6 +772,23 @@ mod tests {
 
     /// A counted loop with an empty body still has one statement to place, so the
     /// shape reports the step through the block that carries it.
+    /// The structurer leaves the step last in the body, which is where `for_parts`
+    /// reads it, so a counted loop can be printed as a `for`.
+    #[test]
+    fn a_structured_counted_loop_splits_into_for_clauses() {
+        let cfg = counted_graph(Expr::int(1, 32, true));
+        let stmts = structurize(&cfg).unwrap();
+        let node = stmts
+            .iter()
+            .find_map(|s| match s {
+                Stmt::Loop(l) => Some(l),
+                _ => None,
+            })
+            .expect("the loop node");
+        let parts = node.for_parts().expect("for clauses");
+        assert_eq!(parts.name, "i");
+    }
+
     fn counted_graph(value: Expr) -> Cfg {
         let var = Expr::var("i", I32);
         counted_graph_with(var.clone(), Expr::binary(BinOp::Add, var, value))

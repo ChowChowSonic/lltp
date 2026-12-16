@@ -14,21 +14,24 @@ LLTP reconstructs idiomatic source in a **target language** from a program writt
 
 ## Current status
 
-- Working today (Sprint 1): the **C → LLVM IR → flat HIR → C (goto baseline)** round trip.
-- `clang -O0 -g` produces the IR, inkwell parses it, per-function CFGs are built, and a flat
-instruction-level HIR is emitted back to C with one label per basic block and `goto` for every branch.
-- The oracle compiles and runs both the original and rebuilt C and requires identical exit code and stdout.
+- Working today: the **C → LLVM IR → HIR → C** round trip, as goto-based C and as structured C
+  (`if`/`else`, `switch`, `while`, `do … while`, counted `for`).
+- `clang -O0 -g` produces the IR, inkwell parses it, per-function CFGs are built, and recovery
+  turns each function into named variables before structuring.
+- The oracle compiles and runs both the original and rebuilt C, through both emitters, and
+  requires identical exit code and stdout.
 
 | Area | State |
 |---|---|
-| Frontend driver, IR ingest, per-function CFGs (SOW 2.1.1-2.1.3) | Done |
-| Goto-based C emitter + round-trip tests | Working for int/bool/char/unsigned/float/cast fixtures |
-| Control-flow structuring (`hir::structurize`) | Implemented with unit tests; not yet wired into the C emitter |
-| `Language` trait, capability flags, `SwitchToIfElse` (2.5.1) | Done |
-| Variable recovery: phi lowering, slot promotion, coalescing (2.2.3, 2.2.4) | Done; parameters keep their names, slots fold into plain variables |
-| One HIR function shape (`hir::Function` + `hir::Module`) | Done; recovery fills `cfg` (blocks in LLVM order, edges from each terminator) and `structurize` writes `body` over it |
-| Type recovery, aggregates / GEP / globals (strings, structs, arrays) | Not started (fixtures fail cleanly) |
-| Rayon parallelism (2.1.4), Rust backend, idiom lifting | Not started |
+| Frontend driver, IR ingest, per-function CFGs | Done |
+| Variable recovery: phi lowering, slot promotion, coalescing | Done; parameters keep their names, slots fold into plain variables |
+| Control-flow structuring (`hir::structurize`) | Done; wired into `lltp::pipeline` and the structured C emitter |
+| `Language` trait, capability flags, `SwitchToIfElse`, emission | Done |
+| Round-trip tests | Passing target for the 25 `SUPPORTED` fixtures (int/bool/char/unsigned/float/cast, loops, arrays, structs) |
+| Type recovery | Partial: scalar pointees, arrays, structs |
+| Abnormal loop entries/exits | Implemented in `hir::flow` with dispatch blocks and tag variables; reports `AbnormalLoopEntry` / `MultiExitLoop` when the block budget is exceeded or it declines. |
+| Strings / globals, GEP-heavy aggregates | Not started (fixtures fail cleanly) |
+| Rayon parallelism, debug-info hints, Rust backend, idiom lifting | Not started |
 
 ## Round trip
 
@@ -36,18 +39,19 @@ instruction-level HIR is emitted back to C with one label per basic block and `g
 cargo run --example c2ir -- tests/fixtures/alpha_beta.c        # C -> clang -O0 IR
 cargo run --example roundtrip -- tests/fixtures/alpha_beta.c   # C -> rebuilt goto C (stdout)
 cargo run --example roundtrip -- tests/fixtures/loop_branch.c -o out.c
-cargo test --test roundtrip                                    # compile + run both, diff behavior
+cargo run --example pipeline                                   # full pipeline through a toy C backend
+cargo test --test roundtrip                                    # compile + run both, diff behavior (goto + structured)
 ```
 
 `tests/roundtrip.rs` keeps two lists: `SUPPORTED` fixtures must match the original's
-behavior, and `PENDING` fixtures (`string_basic`, `string_loop`, `struct_array`) must
-fail with a clean `Err` until GEP/globals/aggregates land, at which point they move to
-`SUPPORTED`. Rebuilt sources are written to `target/tmp/roundtrip/<name>_rebuilt.c`.
+behavior, and `PENDING` fixtures (`string_basic`, `string_loop`, `struct_array`,
+`for_step_through_a_slot`) must fail with a clean `Err` until GEP/globals/aggregates land,
+at which point they move to `SUPPORTED`. Rebuilt sources are written to `target/tmp/roundtrip/<name>_rebuilt.c`.
 
 ## Quickstart
 
-> Recovery passes (de-SSA, structured emission, memory mapping) are still landing; the
-> seams below are what's public today and are exercised by
+> Memory mapping and idiom lifting are still landing; the seams below are what's public
+> today and are exercised by
 > `cargo run --example ingest`, `cargo run --example lowering`, and the round trip above.
 
 **1. Ingest IR into a module.**
@@ -73,14 +77,15 @@ let cfg = Cfg::try_from(&func).expect("CFG build");
 let loops = natural_loops(&cfg);
 ```
 
-**3. Recover HIR statements/expressions from instructions.**
+**3. Recover HIR and structurize it.**
 
 ```rust
-use lltp::hir::{Expr, Stmt};
+use lltp::hir::Module;
 
-for inst in bb.get_instructions() {
-    if let Ok(stmt) = Stmt::try_from(inst) { /* Branch / Ret */ }
-    if let Ok(expr) = Expr::try_from(inst) { /* BinaryOp / Call / … */ }
+// De-SSA'd functions with named variables; each `cfg` is filled, `body` is empty.
+let mut recovered = Module::from_module(&module)?;
+for func in &mut recovered.funcs {
+    func.structurize()?; // fills `body` with if/else, switch and loop nodes
 }
 ```
 
@@ -109,8 +114,21 @@ let mut func = /* recovered Function */;
 ToyBackend.lower(&mut func)?; // runs pipeline(): Switch -> nested If / else
 ```
 
+`lltp::pipeline(&lang, ir)` runs all of this in one call: ingest, recover, structurize,
+lower, capability check, emit. A construct the backend cannot print and no pass rewrites
+(a `goto` for a backend without `allows_goto`, say) comes back as a `PipelineError`.
+
 Full walkthroughs live in [`examples/ingest.rs`](examples/ingest.rs) and
 [`examples/lowering.rs`](examples/lowering.rs).
+
+## Layout
+
+| Path | Holds |
+|---|---|
+| `src/frontend/`, `src/ingest.rs` | clang driver; `.ll`/`.bc` loading |
+| `src/hir/` | CFG, de-SSA recovery (`flat`, `promote`, `coalesce`, `pointee`), structuring (`reaching`, `acyclic`, `refine`, `cascade`, `loops`, `structurize`), `verify` |
+| `src/backend/`, `src/passes/` | `Language` trait, `c_goto` and `c_struct` emitters, `SwitchToIfElse` |
+| `tests/`, `examples/` | round-trip oracle and fixtures; runnable walkthroughs |
 
 ## Why IR-grounded transpilation
 
@@ -157,16 +175,16 @@ cargo test --no-default-features --features target-x86
 
 ## Pipeline
 
-| Stage | Responsibility | Key techniques |
-|---|---|---|
-| **Frontend driver** | Invoke native compiler (`clang -O0 -g`, …) to emit `.ll`/`.bc` | per-language toolchain config |
-| **IR ingest & normalize** | Parse via inkwell, build per-function CFGs | parallel over functions with rayon |
-| **Type recovery** | Recover aggregate/scalar types from alloca/GEP/load/store chains | TIP-style inference; debug-info as hints only |
-| **Variable recovery (de-SSA)** | Merge SSA values into named source-level variables | dominance-frontier phi elimination + liveness coalescing |
-| **Control-flow structuring** | Reducible CFG → if/else/while ASTs; irreducible → `goto` fallback | back-edge pattern matching, Petabranch-style structuring |
-| **Memory/concurrency mapping** | `malloc/free` → `Box`/`Rc`/`Arc`/GC handles; pthread/spinlocks → target primitives | per-target model adapters |
-| **Idiom lifting** | Rewrite-rule engine: IR/HIR patterns → idiomatic constructs (iterator loops, `Vec`, RAII scopes) | declarative rule sets per language pair |
-| **Backend emission** | Pretty-print HIR through the `Language` trait; post-format with native formatter | extensible backend registry |
+| Stage | Responsibility | Key techniques | State |
+|---|---|---|---|
+| **Frontend driver** | Invoke native compiler (`clang -O0 -g`, …) to emit `.ll`/`.bc` | per-language toolchain config | Done |
+| **IR ingest & normalize** | Parse via inkwell, build per-function CFGs | parallel over functions with rayon | Done; rayon not started |
+| **Type recovery** | Recover aggregate/scalar types from alloca/GEP/load/store chains | TIP-style inference; debug-info as hints only | Partial |
+| **Variable recovery (de-SSA)** | Merge SSA values into named source-level variables | dominance-frontier phi elimination + liveness coalescing | Done |
+| **Control-flow structuring** | Reducible CFG → if/else/while ASTs; irreducible → `goto` fallback | back-edge pattern matching, Petabranch-style structuring | Done; multi-entry and multi-exit loops go through dispatch blocks; irreducible `goto` fallback not started |
+| **Memory/concurrency mapping** | `malloc/free` → `Box`/`Rc`/`Arc`/GC handles; pthread/spinlocks → target primitives | per-target model adapters | Not started |
+| **Idiom lifting** | Rewrite-rule engine: IR/HIR patterns → idiomatic constructs (iterator loops, `Vec`, RAII scopes) | declarative rule sets per language pair | Not started |
+| **Backend emission** | Pretty-print HIR through the `Language` trait; post-format with native formatter | extensible backend registry | C emitters done; `Language` trait in place; Rust backend not started |
 
 ## Application domains
 

@@ -82,6 +82,19 @@ impl StmtEmitter for CLanguage {
         Ok(())
     }
     fn emit_loop(&self, stmt: &LoopStmt, out: &mut impl Write) -> std::fmt::Result {
+        if let Some(f) = stmt.for_parts() {
+            write!(out, "for (")?;
+            if let Some(init) = f.init {
+                write!(out, "{} = ", f.name)?;
+                self.emit_expr(init, out)?;
+            }
+            write!(out, "; ")?;
+            self.emit_expr(f.guard, out)?;
+            write!(out, "; {} = ", f.name)?;
+            self.emit_expr(f.step, out)?;
+            write!(out, ")")?;
+            return self.emit_block(f.body, out);
+        }
         write!(out, "while(")?;
         if let Some(cond) = &stmt.guard {
             self.emit_expr(cond, out)?;

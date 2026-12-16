@@ -172,3 +172,115 @@ impl Stmt {
         })
     }
 }
+
+/// The clauses of a counted loop, ready to print as `for (init; guard; step) body`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForParts<'a> {
+    pub name: &'a str,
+    pub init: Option<&'a Expr>,
+    pub guard: &'a Expr,
+    /// The value the variable takes on each step, so the clause is `name = step`.
+    pub step: &'a Expr,
+    /// The loop body without its trailing step.
+    pub body: &'a [Stmt],
+}
+
+impl LoopStmt {
+    /// Split a counted loop into `for` clauses. The step stays at the end of `body` in
+    /// the tree, so a `continue` still reaches it; a `for` runs it there on its own.
+    /// `None` when the loop is not counted or the body does not end in the step, and
+    /// the caller then prints it as a `while`.
+    pub fn for_parts(&self) -> Option<ForParts<'_>> {
+        if self.kind != LoopKind::Counted {
+            return None;
+        }
+        let ind = self.induction.as_ref()?;
+        let step = ind.step.as_ref()?;
+        let guard = self.guard.as_ref()?;
+        let end = self
+            .body
+            .iter()
+            .rposition(|s| !matches!(s, Stmt::Branch(_)))?;
+        match &self.body[end] {
+            Stmt::Let(l)
+                if matches!(l.dest.as_ref(), Expr::Var(v) if v.name == ind.name)
+                    && l.src.as_ref() == step =>
+            {
+                Some(ForParts {
+                    name: &ind.name,
+                    init: ind.init.as_ref(),
+                    guard,
+                    step,
+                    body: &self.body[..end],
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hir::op::BinOp;
+
+    const I32: Ty = Ty::Int(32, true);
+
+    fn next() -> Expr {
+        Expr::binary(BinOp::Add, Expr::var("i", I32), Expr::int(1, 32, true))
+    }
+
+    fn counted(body: Vec<Stmt>) -> LoopStmt {
+        LoopStmt {
+            kind: LoopKind::Counted,
+            guard: Some(Expr::var("c", Ty::Bool)),
+            test_block: None,
+            guard_at_node: true,
+            latch: None,
+            header: None,
+            induction: Some(InductionVar {
+                name: "i".to_string(),
+                init: Some(Expr::int(0, 32, true)),
+                step: Some(next()),
+            }),
+            body,
+        }
+    }
+
+    fn step_stmt() -> Stmt {
+        Stmt::let_binding(Expr::var("i", I32), next())
+    }
+
+    fn work() -> Stmt {
+        Stmt::let_binding(Expr::var("t", I32), Expr::int(7, 32, true))
+    }
+
+    #[test]
+    fn a_counted_loop_splits_off_its_trailing_step() {
+        let l = counted(vec![work(), step_stmt()]);
+        let p = l.for_parts().expect("for clauses");
+        assert_eq!(p.name, "i");
+        assert_eq!(p.init, Some(&Expr::int(0, 32, true)));
+        assert_eq!(p.step, &next());
+        assert_eq!(p.body, &[work()]);
+    }
+
+    #[test]
+    fn a_step_loop_with_nothing_else_has_an_empty_body() {
+        let l = counted(vec![step_stmt()]);
+        assert!(l.for_parts().expect("for clauses").body.is_empty());
+    }
+
+    #[test]
+    fn a_body_that_does_not_end_in_the_step_stays_a_while() {
+        let l = counted(vec![step_stmt(), work()]);
+        assert!(l.for_parts().is_none());
+    }
+
+    #[test]
+    fn a_loop_that_is_not_counted_stays_a_while() {
+        let mut l = counted(vec![work(), step_stmt()]);
+        l.kind = LoopKind::PreTest;
+        assert!(l.for_parts().is_none());
+    }
+}
